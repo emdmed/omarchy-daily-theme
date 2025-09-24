@@ -1,0 +1,170 @@
+
+#!/bin/bash
+
+# Theme Rotator Script - Auto-installs systemd timer on first run
+# Usage: ./theme_rotator.sh
+
+SCRIPT_PATH="$(realpath "$0")"
+THEME_PATH="$HOME/.config/omarchy/current/theme"
+THEMES_DIR="$HOME/.config/omarchy/themes"
+LOG_FILE="$HOME/theme_rotation.log"
+SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
+
+install_systemd_timer() {
+  echo "Installing systemd timer for theme rotation..."
+
+  mkdir -p "$SYSTEMD_USER_DIR"
+
+  cat >"$SYSTEMD_USER_DIR/theme-rotator.service" <<EOF
+[Unit]
+Description=Omarchy Theme Rotator
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=$SCRIPT_PATH --rotate
+Environment=HOME=$HOME
+Environment=PATH=$HOME/.local/bin:$HOME/.local/share/omarchy/bin/:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=$HOME
+StandardOutput=append:$LOG_FILE
+StandardError=append:$LOG_FILE
+
+[Install]
+WantedBy=default.target
+EOF
+
+  cat >"$SYSTEMD_USER_DIR/theme-rotator.timer" <<EOF
+[Unit]
+Description=Run Theme Rotator daily at 7 AM
+Requires=theme-rotator.service
+
+[Timer]
+OnCalendar=*-*-* 07:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  systemctl --user daemon-reload
+  systemctl --user enable theme-rotator.timer
+  systemctl --user start theme-rotator.timer
+
+  if [ $? -eq 0 ]; then
+    echo "✓ Systemd timer installed successfully!"
+    echo "✓ Theme will rotate daily at 7:00 AM"
+    echo "✓ Logs will be written to: $LOG_FILE"
+    echo
+    echo "Useful commands:"
+    echo "  Check timer status: systemctl --user status theme-rotator.timer"
+    echo "  View logs: journalctl --user -u theme-rotator.service"
+    echo "  Stop timer: systemctl --user stop theme-rotator.timer"
+    echo "  Disable timer: systemctl --user disable theme-rotator.timer"
+    return 0
+  else
+    echo "✗ Error installing systemd timer"
+    return 1
+  fi
+}
+
+if [ "$1" = "--rotate" ] || [ -n "$SYSTEMD_EXEC_PID" ]; then
+  echo "$(date): Running in timer mode - rotating theme..."
+else
+  echo "Running in setup mode - managing systemd timer..."
+
+  TIMER_NEEDS_UPDATE=false
+  if systemctl --user is-enabled theme-rotator.timer >/dev/null 2>&1; then
+    if grep -q "OnCalendar=\*-\*-\* 07:00:00" "$SYSTEMD_USER_DIR/theme-rotator.timer" 2>/dev/null; then
+      echo "✓ Timer already configured for daily at 7:00 AM"
+      echo "✓ Next run: $(systemctl --user show theme-rotator.timer --property=NextElapseUSecMonotonic --value | head -1)"
+      exit 0
+    else
+      echo "Updating existing timer to run daily at 7:00 AM..."
+      TIMER_NEEDS_UPDATE=true
+    fi
+  else
+    echo "Timer not found, installing..."
+    install_systemd_timer
+    exit $?
+  fi
+
+  if [ "$TIMER_NEEDS_UPDATE" = true ]; then
+    systemctl --user stop theme-rotator.timer
+    install_systemd_timer
+    exit $?
+  fi
+fi
+
+echo "$(date): Starting theme rotation..."
+
+CURRENT_THEME=""
+if [ -L "$THEME_PATH" ]; then
+  TARGET=$(readlink "$THEME_PATH")
+  CURRENT_THEME=$(basename "$TARGET")
+  echo "$(date): Current theme: $CURRENT_THEME"
+else
+  echo "$(date): No current theme symlink found"
+fi
+
+THEME_ARRAY=()
+
+if [ -d "$THEMES_DIR" ]; then
+  for theme_dir in "$THEMES_DIR"/*/; do
+    if [ -d "$theme_dir" ]; then
+      theme_name=$(basename "$theme_dir")
+      THEME_ARRAY+=("$theme_name")
+    fi
+  done
+
+  echo "$(date): Found ${#THEME_ARRAY[@]} themes: ${THEME_ARRAY[*]}"
+
+  if [ ${#THEME_ARRAY[@]} -eq 0 ]; then
+    echo "$(date): No themes found in directory: $THEMES_DIR"
+    exit 1
+  fi
+
+  IFS=$'\n' THEME_ARRAY=($(sort <<<"${THEME_ARRAY[*]}"))
+  unset IFS
+
+  CURRENT_INDEX=-1
+  for i in "${!THEME_ARRAY[@]}"; do
+    if [[ "${THEME_ARRAY[i]}" == "$CURRENT_THEME" ]]; then
+      CURRENT_INDEX=$i
+      break
+    fi
+  done
+
+  if [ $CURRENT_INDEX -eq -1 ]; then
+    NEXT_INDEX=0
+    echo "$(date): Current theme not found in available themes, using first theme"
+  else
+    NEXT_INDEX=$(((CURRENT_INDEX + 1) % ${#THEME_ARRAY[@]}))
+    echo "$(date): Current theme index: $CURRENT_INDEX"
+  fi
+
+  NEXT_THEME="${THEME_ARRAY[$NEXT_INDEX]}"
+  echo "$(date): Next theme index: $NEXT_INDEX"
+  echo "$(date): Switching to theme: $NEXT_THEME"
+
+  if command -v omarchy-theme-set >/dev/null 2>&1; then
+    omarchy-theme-set "$NEXT_THEME"
+
+    if [ $? -eq 0 ]; then
+      echo "$(date): Successfully applied theme: $NEXT_THEME"
+    else
+      echo "$(date): Error applying theme: $NEXT_THEME"
+      exit 1
+    fi
+  else
+    echo "$(date): Error: omarchy-theme-set command not found"
+    echo "$(date): Please ensure omarchy is installed and in your PATH"
+    exit 1
+  fi
+
+else
+  echo "$(date): Themes directory not found: $THEMES_DIR"
+  echo "$(date): Please check if omarchy is properly installed"
+  exit 1
+fi
+
+echo "$(date): Theme rotation completed successfully"
