@@ -20,10 +20,6 @@ A bash script that automatically rotates Omarchy themes on a daily schedule usin
 ## Installation
 
 1. Download the script:
-   ```bash
-   curl -O https://raw.githubusercontent.com/username/repo/main/theme_rotator.sh
-   chmod +x theme_rotator.sh
-   ```
 
 2. Run the script to install the timer:
    ```bash
